@@ -88,7 +88,7 @@ async def lifespan(_):
     POOL.close()
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(title="claude-proxy", version="0.0", lifespan=lifespan)
 
 
 class Message(BaseModel):

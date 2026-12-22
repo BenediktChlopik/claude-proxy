@@ -1,5 +1,7 @@
 # claude-proxy
 
+Version 0.0
+
 Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft. Nur für die eigene Nutzung.
 
 ## Installation (Arch)
