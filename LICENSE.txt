@@ -1,20 +1,8 @@
-Nutzungshinweise zu diesem Repository (claude-proxy)
+Copyright (c) 2026 Benedikt Chlopik. Alle Rechte vorbehalten.
 
-Von Claude in eigenen Worten zusammengefasst. Dies ist KEIN offizielles Dokument
-von Anthropic, keine Rechtsberatung und keine Open-Source-Lizenz. Maßgeblich sind
-die Originaltexte (Links unten).
+Ohne vorherige schriftliche Erlaubnis des Rechteinhabers darf diese Software
+weder ganz noch teilweise genutzt, kopiert, verändert oder weitergegeben werden,
+soweit nicht gesetzliche Rechte oder die Nutzungsbedingungen der Plattform,
+auf der sie bereitgestellt wird, dies erlauben.
 
-1. Nur für die eigene, persönliche Nutzung, lokal auf 127.0.0.1.
-2. Kein Claude.ai-Login und keine Abo-Zugangsdaten für andere anbieten oder
-   Anfragen Dritter darüber leiten.
-3. Der Server ruft nur das offizielle `claude -p` auf. Er liest das OAuth-Token
-   nicht aus, leitet es nicht weiter und ahmt Claude Code nicht nach.
-4. usage.sh ist die Ausnahme: Es liest das Token und fragt damit einen
-   inoffiziellen Endpunkt ab. Das ist eine Grauzone, Nutzung auf eigenes Risiko.
-5. Für Apps, andere Nutzer oder Dauerbetrieb einen API-Key verwenden.
-6. Tokens und Keys nie ins Repository einchecken.
-7. Ohne Gewähr. Die Nutzungsrichtlinie von Anthropic gilt auch hier.
-
-Originale:
-https://code.claude.com/docs/en/legal-and-compliance
-https://www.anthropic.com/legal/aup
+Die Software wird ohne jede Gewährleistung bereitgestellt.
