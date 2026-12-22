@@ -1,0 +1,13 @@
+[Unit]
+Description=Lokaler OpenAI-kompatibler Server für claude -p
+
+[Service]
+WorkingDirectory=%h/proxy
+EnvironmentFile=%h/.config/claude-proxy/env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/proxy/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
