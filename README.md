@@ -18,3 +18,8 @@ Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft. Nur f
     cp claude-proxy.service ~/.config/systemd/user/
     systemctl --user daemon-reload
     systemctl --user enable --now claude-proxy
+
+## Leistung
+
+Nach jeder Anfrage wird ein Prozess für die nächste vorgestartet (abschaltbar mit `WARM=0`).
+Messen: `LOCAL_API_KEY=... python bench.py`

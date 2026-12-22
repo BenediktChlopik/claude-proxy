@@ -1,36 +1,51 @@
 import json, os, subprocess, sys
 os.environ["LOCAL_API_KEY"] = "test"
+import pytest
 from fastapi.testclient import TestClient
 import server
 
 c = TestClient(server.app)
 H = {"Authorization": "Bearer test"}
+FAKE = """
+import json, sys
+text = json.loads(sys.stdin.readline())["message"]["content"]
+print(json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": text}}}))
+print(json.dumps({"type": "result", "is_error": text == "boom", "result": text,
+                  "usage": {"input_tokens": 3, "output_tokens": 2}}))
+"""
 
-def test_all(monkeypatch):
-    seen = {}
-    def fake(cmd, **kw):
-        seen.update(cmd=cmd, **kw)
-        return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "hi"}), "")
-    monkeypatch.setattr(server.subprocess, "run", fake)
+@pytest.fixture(autouse=True)
+def fake(monkeypatch):
+    spawned = []
+    def spawn(cmd):
+        spawned.append(cmd)
+        return subprocess.Popen([sys.executable, "-c", FAKE], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+    monkeypatch.setattr(server.POOL, "spawn", spawn)
+    yield spawned
+    server.POOL.close()
+
+def ask(text, **extra):
+    body = {"messages": [{"role": "user", "content": text}], **extra}
+    return c.post("/v1/chat/completions", json=body, headers=H)
+
+def test_auth_and_model():
     assert c.get("/v1/models").status_code == 401
-    assert c.get("/v1/models", headers=H).status_code == 200
-    body = {"model": "sonnet", "messages": [
-        {"role": "system", "content": "kurz"},
-        {"role": "user", "content": [{"type": "text", "text": "hallo"}]}]}
-    r = c.post("/v1/chat/completions", json=body, headers=H)
-    assert r.json()["choices"][0]["message"]["content"] == "hi"
-    assert seen["input"] == "hallo" and "kurz" in seen["cmd"]
-    assert c.post("/v1/chat/completions", json={**body, "model": "x"}, headers=H).status_code == 404
+    assert ask("x", model="y").status_code == 404
 
-def test_stream(monkeypatch):
-    lines = [{"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "hi"}}},
-             {"type": "result", "is_error": False}]
-    real = subprocess.Popen
-    script = "import sys; sys.stdin.read(); print(sys.argv[1])"
-    out = "\n".join(map(json.dumps, lines))
-    monkeypatch.setattr(server.subprocess, "Popen",
-                        lambda cmd, **kw: real([sys.executable, "-c", script, out], **kw))
-    body = {"stream": True, "messages": [{"role": "user", "content": "x"}]}
-    for _ in range(3):  # Slots müssen wieder frei werden
-        r = c.post("/v1/chat/completions", json=body, headers=H)
+def test_answer_and_warm_reuse(fake):
+    r = ask("hallo").json()
+    assert r["choices"][0]["message"]["content"] == "hallo"
+    assert r["usage"]["total_tokens"] == 5
+    assert len(fake) == 2  # Anfrage + Vorrat
+    ask("nochmal")
+    assert len(fake) == 3  # Vorrat benutzt, neu aufgefüllt
+
+def test_errors_free_slots():
+    for _ in range(3):
+        assert ask("boom").status_code == 502
+
+def test_stream():
+    for _ in range(3):
+        r = ask("hi", stream=True)
         assert '"content": "hi"' in r.text and r.text.endswith("data: [DONE]\n\n")
