@@ -6,18 +6,15 @@ import uuid
 
 def instructions(tools: list[dict], choice) -> str:
     functions = [t["function"] for t in tools]
-    rule = "Rufe nur dann eine Funktion auf, wenn es nötig ist. Sonst antworte normal als Text."
+    rule = "Sonst normal als Text antworten."
     if choice == "required":
-        rule = "Du MUSST mindestens eine Funktion aufrufen."
+        rule = "Ein Aufruf ist Pflicht."
     elif isinstance(choice, dict):
-        rule = f"Du MUSST die Funktion {choice['function']['name']} aufrufen."
+        rule = f"Aufruf von {choice['function']['name']} ist Pflicht."
     return (
-        "Dir stehen folgende Funktionen zur Verfügung. Ausgeführt werden sie vom Aufrufer.\n"
-        f"{json.dumps(functions, ensure_ascii=False)}\n\n"
-        f"{rule}\n"
-        "Für Aufrufe antworte AUSSCHLIESSLICH mit JSON in dieser Form, ohne weiteren Text:\n"
-        '{"tool_calls": [{"name": "...", "arguments": {...}}]}\n'
-        "Erfinde keine Ergebnisse. Sie folgen als Nachricht 'tool'."
+        f"Funktionen: {json.dumps(functions, ensure_ascii=False, separators=(',', ':'))}\n"
+        'Zum Aufrufen nur dieses JSON ausgeben: {"tool_calls":[{"name":"...","arguments":{}}]}\n'
+        f"{rule} Ergebnisse folgen als 'tool', nicht erfinden."
     )
 
 

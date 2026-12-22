@@ -21,12 +21,23 @@ import tools as toolcalls
 MODELS = ["sonnet", "opus", "haiku"]
 DEFAULT_MODEL = "sonnet"
 SONNET_EFFORT = "low"
-DEFAULT_SYSTEM = "Du bist ein hilfreicher Assistent."
+DEFAULT_SYSTEM = "Antworte hilfreich und knapp."
 # Alles abschalten, was Startzeit und Kontext kostet
 LEAN = ["--tools", "", "--strict-mcp-config", "--setting-sources", "",
         "--no-session-persistence", "--disable-slash-commands"]
 MAX_PARALLEL = int(os.environ.get("MAX_PARALLEL", "4"))
 QUEUE_TIMEOUT = float(os.environ.get("QUEUE_TIMEOUT", "60"))
+# Spart Kontext und Hintergrundaufrufe. Ohne Attachments liest "@datei" im Prompt auch keine lokalen Dateien.
+LEAN_ENV = {
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
+    "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+    "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1",
+    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
+}
 SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
 KEY = os.environ["LOCAL_API_KEY"]
 WARM = os.environ.get("WARM", "1") == "1"
@@ -46,6 +57,7 @@ class Pool:
 
     def spawn(self, cmd):
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "LOCAL_API_KEY")}
+        env.update(LEAN_ENV)
         return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                                 env=env, cwd=tempfile.gettempdir())
