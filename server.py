@@ -21,18 +21,20 @@ DEFAULT_SYSTEM = "Du bist ein hilfreicher Assistent."
 # Alles abschalten, was Startzeit und Kontext kostet
 LEAN = ["--tools", "", "--strict-mcp-config", "--setting-sources", "",
         "--no-session-persistence", "--disable-slash-commands"]
-SLOTS = threading.BoundedSemaphore(2)
+MAX_PARALLEL = int(os.environ.get("MAX_PARALLEL", "4"))
+QUEUE_TIMEOUT = float(os.environ.get("QUEUE_TIMEOUT", "60"))
+SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
 KEY = os.environ["LOCAL_API_KEY"]
 WARM = os.environ.get("WARM", "1") == "1"
 TIMEOUT = 300
 
 
 class Pool:
-    """Hält einen vorgestarteten Prozess bereit. Jeder Prozess bedient genau eine Anfrage."""
+    """Vorgestartete Prozesse, höchstens MAX_PARALLEL. Jeder bedient genau eine Anfrage."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.spare = None  # (cmd, Popen)
+        self.spares = []  # [(cmd, Popen)], ältester zuerst
 
     def spawn(self, cmd):
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "LOCAL_API_KEY")}
@@ -42,28 +44,28 @@ class Pool:
 
     def take(self, cmd):
         with self.lock:
-            spare, self.spare = self.spare, None
-        if spare:
-            if spare[0] == cmd and spare[1].poll() is None:
-                return spare[1]
-            stop(spare[1])
+            for i, (other, p) in enumerate(self.spares):
+                if other == cmd and p.poll() is None:
+                    del self.spares[i]
+                    return p
         return self.spawn(cmd)
 
     def refill(self, cmd):
         if not WARM:
             return
         with self.lock:
-            if self.spare is None:
-                try:
-                    self.spare = (cmd, self.spawn(cmd))
-                except OSError:
-                    pass
+            while len(self.spares) >= MAX_PARALLEL:
+                stop(self.spares.pop(0)[1])
+            try:
+                self.spares.append((cmd, self.spawn(cmd)))
+            except OSError:
+                pass
 
     def close(self):
         with self.lock:
-            spare, self.spare = self.spare, None
-        if spare:
-            stop(spare[1])
+            spares, self.spares = self.spares, []
+        for _, p in spares:
+            stop(p)
 
 
 def stop(p):
@@ -131,8 +133,8 @@ def chat(req: Chat):
     if req.model == "sonnet":
         cmd += ["--effort", SONNET_EFFORT]
 
-    if not SLOTS.acquire(blocking=False):
-        raise HTTPException(429, "Zu viele parallele Anfragen")
+    if not SLOTS.acquire(timeout=QUEUE_TIMEOUT):
+        raise HTTPException(429, "Warteschlange voll, bitte später erneut versuchen")
     base = {"id": f"chatcmpl-{uuid.uuid4().hex}", "created": int(time.time()), "model": req.model}
     if req.stream:
         return StreamingResponse(sse(cmd, prompt, base), media_type="text/event-stream")

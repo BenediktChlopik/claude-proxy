@@ -49,3 +49,20 @@ def test_stream():
     for _ in range(3):
         r = ask("hi", stream=True)
         assert '"content": "hi"' in r.text and r.text.endswith("data: [DONE]\n\n")
+
+def test_parallel():
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(12) as ex:
+        results = list(ex.map(lambda i: ask(str(i)), range(12)))
+    assert [r.json()["choices"][0]["message"]["content"] for r in results] == [str(i) for i in range(12)]
+    assert len(server.POOL.spares) <= server.MAX_PARALLEL
+
+def test_queue_full(monkeypatch):
+    monkeypatch.setattr(server, "QUEUE_TIMEOUT", 0.01)
+    for _ in range(server.MAX_PARALLEL):
+        server.SLOTS.acquire()
+    try:
+        assert ask("x").status_code == 429
+    finally:
+        for _ in range(server.MAX_PARALLEL):
+            server.SLOTS.release()

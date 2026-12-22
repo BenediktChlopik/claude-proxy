@@ -21,5 +21,6 @@ Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft. Nur f
 
 ## Leistung
 
-Nach jeder Anfrage wird ein Prozess für die nächste vorgestartet (abschaltbar mit `WARM=0`).
+Bis zu `MAX_PARALLEL` Anfragen (Standard 4) laufen gleichzeitig, weitere warten bis zu `QUEUE_TIMEOUT` Sekunden (60).
+Prozesse werden vorgestartet (abschaltbar mit `WARM=0`).
 Messen: `LOCAL_API_KEY=... python bench.py`
