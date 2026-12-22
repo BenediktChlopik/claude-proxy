@@ -1,7 +1,6 @@
 # claude-proxy
 
 Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft. Nur für die eigene Nutzung.
-`server.py` enthält `sonnet-low.patch` bereits.
 
 ## Installation (Arch)
 
