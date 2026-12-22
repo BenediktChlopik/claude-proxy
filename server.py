@@ -16,6 +16,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+import tools as toolcalls
+
 MODELS = ["sonnet", "opus", "haiku"]
 DEFAULT_MODEL = "sonnet"
 SONNET_EFFORT = "low"
@@ -92,10 +94,14 @@ app = FastAPI(title="claude-proxy", version="0.0", lifespan=lifespan)
 
 
 class Message(BaseModel):
-    role: Literal["system", "developer", "user", "assistant"]
-    content: str | list[dict]
+    role: Literal["system", "developer", "user", "assistant", "tool"]
+    content: str | list[dict] | None = None
+    tool_calls: list[dict] | None = None
+    tool_call_id: str | None = None
 
     def text(self) -> str:
+        if self.content is None:
+            return ""
         if isinstance(self.content, str):
             return self.content
         if any(part.get("type") != "text" for part in self.content):
@@ -109,6 +115,15 @@ class Chat(BaseModel, extra="allow"):
     stream: bool = False
     stream_options: dict | None = None
     reasoning_effort: str | None = None
+    tools: list[dict] | None = None
+    tool_choice: str | dict | None = None
+
+
+def render(m: Message) -> str:
+    if m.role == "tool":
+        return f"tool (Ergebnis zu {m.tool_call_id}): {m.text()}"
+    calls = f"\n[Funktionsaufrufe: {json.dumps(m.tool_calls, ensure_ascii=False)}]" if m.tool_calls else ""
+    return f"{m.role}: {m.text()}{calls}"
 
 
 def auth(authorization: str = Header("")):
@@ -131,13 +146,18 @@ def chat(req: Chat):
     if req.reasoning_effort not in (None, *EFFORTS):
         raise HTTPException(400, f"reasoning_effort: erlaubt sind {', '.join(EFFORTS)}")
     system = "\n\n".join(m.text() for m in req.messages if m.role in ("system", "developer"))
-    turns = [m for m in req.messages if m.role in ("user", "assistant")]
+    turns = [m for m in req.messages if m.role in ("user", "assistant", "tool")]
     if not turns:
         raise HTTPException(400, "Keine Nachricht")
-    if len(turns) == 1:
+    if len(turns) == 1 and turns[0].role == "user":
         prompt = turns[0].text()
     else:
-        prompt = "\n\n".join(f"{m.role}: {m.text()}" for m in turns)
+        prompt = "\n\n".join(render(m) for m in turns)
+    tools = req.tools if req.tools and req.tool_choice != "none" else None
+    if tools:
+        if any(t.get("type") != "function" or "name" not in t.get("function", {}) for t in tools):
+            raise HTTPException(400, "Nur Tools vom Typ function werden unterstützt")
+        prompt = f"{toolcalls.instructions(tools, req.tool_choice)}\n\n---\n\n{prompt}"
 
     cmd = ["claude", "-p", "--model", req.model, "--system-prompt", system or DEFAULT_SYSTEM,
            "--input-format", "stream-json", "--output-format", "stream-json",
@@ -151,16 +171,19 @@ def chat(req: Chat):
     base = {"id": f"chatcmpl-{uuid.uuid4().hex}", "created": int(time.time()), "model": req.model}
     if req.stream:
         include_usage = bool((req.stream_options or {}).get("include_usage"))
-        return StreamingResponse(sse(cmd, prompt, base, include_usage), media_type="text/event-stream")
+        return StreamingResponse(sse(cmd, prompt, base, include_usage, tools), media_type="text/event-stream")
 
     for kind, value in list(run(cmd, prompt)):
         if kind == "error":
             raise HTTPException(429 if LIMIT.search(value) else 502, value)
         if kind == "result":
             text, usage = value
+    message, finish = {"role": "assistant", "content": text}, "stop"
+    calls = toolcalls.parse(text, tools) if tools else None
+    if calls:
+        message, finish = {"role": "assistant", "content": None, "tool_calls": calls}, "tool_calls"
     return {**base, "object": "chat.completion", "usage": usage,
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": text}}]}
+            "choices": [{"index": 0, "finish_reason": finish, "message": message}]}
 
 
 def run(cmd, prompt):
@@ -207,7 +230,7 @@ def run(cmd, prompt):
         SLOTS.release()
 
 
-def sse(cmd, prompt, base, include_usage):
+def sse(cmd, prompt, base, include_usage, tools):
     def chunk(delta, finish=None):
         data = {**base, "object": "chat.completion.chunk",
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
@@ -215,10 +238,17 @@ def sse(cmd, prompt, base, include_usage):
 
     yield chunk({"role": "assistant"})
     for kind, value in run(cmd, prompt):
+        # Mit Tools erst am Ende senden: vorher ist unklar, ob es ein Aufruf wird
         if kind == "delta":
-            yield chunk({"content": value})
+            if not tools:
+                yield chunk({"content": value})
         elif kind == "result":
-            yield chunk({}, "stop")
+            calls = toolcalls.parse(value[0], tools) if tools else None
+            if calls:
+                yield chunk({"tool_calls": [{"index": i, **c} for i, c in enumerate(calls)]})
+            elif tools:
+                yield chunk({"content": value[0]})
+            yield chunk({}, "tool_calls" if calls else "stop")
             if include_usage:
                 data = {**base, "object": "chat.completion.chunk", "choices": [], "usage": value[1]}
                 yield f"data: {json.dumps(data)}\n\n"

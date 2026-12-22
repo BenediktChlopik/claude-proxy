@@ -26,3 +26,9 @@ Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft. Nur f
 Bis zu `MAX_PARALLEL` Anfragen (Standard 4) laufen gleichzeitig, weitere warten bis zu `QUEUE_TIMEOUT` Sekunden (60).
 Prozesse werden vorgestartet (abschaltbar mit `WARM=0`).
 Messen: `LOCAL_API_KEY=... python bench.py`
+
+## Tool-Calling
+
+`tools`, `tool_choice` und Nachrichten mit Rolle `tool` werden unterstützt. Die Umsetzung erfolgt per Prompt,
+nicht über die native Tool-API: Argumente werden nicht gegen das Schema geprüft. Mit Tools wird beim
+Streaming erst am Ende gesendet.

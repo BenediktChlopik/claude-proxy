@@ -78,3 +78,29 @@ def test_effort(fake):
 def test_stream_usage():
     r = ask("hi", stream=True, stream_options={"include_usage": True})
     assert '"total_tokens": 5' in r.text
+
+TOOLS = [{"type": "function", "function": {"name": "wetter", "parameters": {"type": "object"}}}]
+CALL = '{"tool_calls": [{"name": "wetter", "arguments": {"ort": "Berlin"}}]}'
+
+def test_parse():
+    for text in (CALL, f"```json\n{CALL}\n```", "Ich schaue nach.\n" + CALL):
+        assert server.toolcalls.parse(text, TOOLS)[0]["function"]["name"] == "wetter"
+    for text in ("Hallo", '{"a": 1}', CALL.replace("wetter", "unbekannt")):
+        assert server.toolcalls.parse(text, TOOLS) is None
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_tool_roundtrip(monkeypatch, stream):
+    seen = []
+    def run(cmd, prompt):
+        seen.append(prompt)
+        server.SLOTS.release()
+        yield "result", (CALL, {})
+    monkeypatch.setattr(server, "run", run)
+    history = [{"role": "user", "content": "Wetter?"},
+               {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1"}]},
+               {"role": "tool", "tool_call_id": "call_1", "content": "5 Grad"}]
+    r = c.post("/v1/chat/completions", headers=H,
+               json={"messages": history, "tools": TOOLS, "stream": stream})
+    assert r.status_code == 200
+    assert '"finish_reason": "tool_calls"' in r.text or r.json()["choices"][0]["finish_reason"] == "tool_calls"
+    assert "5 Grad" in seen[0] and "wetter" in seen[0]
