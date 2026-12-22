@@ -10,7 +10,7 @@ FAKE = """
 import json, sys
 text = json.loads(sys.stdin.readline())["message"]["content"]
 print(json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": text}}}))
-print(json.dumps({"type": "result", "is_error": text == "boom", "result": text,
+print(json.dumps({"type": "result", "is_error": text in ("boom", "Claude usage limit reached"), "result": text,
                   "usage": {"input_tokens": 3, "output_tokens": 2}}))
 """
 
@@ -66,3 +66,15 @@ def test_queue_full(monkeypatch):
     finally:
         for _ in range(server.MAX_PARALLEL):
             server.SLOTS.release()
+
+def test_limit_is_429():
+    assert ask("Claude usage limit reached").status_code == 429
+
+def test_effort(fake):
+    ask("a", reasoning_effort="high", temperature=1)
+    assert fake[0][-2:] == ["--effort", "high"]
+    assert ask("a", reasoning_effort="x").status_code == 400
+
+def test_stream_usage():
+    r = ask("hi", stream=True, stream_options={"include_usage": True})
+    assert '"total_tokens": 5' in r.text

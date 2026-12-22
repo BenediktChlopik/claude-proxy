@@ -1,6 +1,8 @@
 """Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft."""
 import json
+import logging
 import os
+import re
 import threading
 import secrets
 import subprocess
@@ -27,6 +29,10 @@ SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
 KEY = os.environ["LOCAL_API_KEY"]
 WARM = os.environ.get("WARM", "1") == "1"
 TIMEOUT = 300
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+# Heuristik: das CLI meldet ein erreichtes Limit als Text
+LIMIT = re.compile(r"usage limit|rate.?limit|hit your (\w+ )?limit", re.I)
+log = logging.getLogger("uvicorn.error")
 
 
 class Pool:
@@ -97,10 +103,12 @@ class Message(BaseModel):
         return "".join(part.get("text", "") for part in self.content)
 
 
-class Chat(BaseModel):
+class Chat(BaseModel, extra="allow"):
     model: str = DEFAULT_MODEL
     messages: list[Message]
     stream: bool = False
+    stream_options: dict | None = None
+    reasoning_effort: str | None = None
 
 
 def auth(authorization: str = Header("")):
@@ -118,6 +126,10 @@ def models():
 def chat(req: Chat):
     if req.model not in MODELS:
         raise HTTPException(404, f"Unbekanntes Modell, erlaubt: {', '.join(MODELS)}")
+    if req.model_extra:
+        log.warning("Ignorierte Parameter: %s", ", ".join(sorted(req.model_extra)))
+    if req.reasoning_effort not in (None, *EFFORTS):
+        raise HTTPException(400, f"reasoning_effort: erlaubt sind {', '.join(EFFORTS)}")
     system = "\n\n".join(m.text() for m in req.messages if m.role in ("system", "developer"))
     turns = [m for m in req.messages if m.role in ("user", "assistant")]
     if not turns:
@@ -130,18 +142,20 @@ def chat(req: Chat):
     cmd = ["claude", "-p", "--model", req.model, "--system-prompt", system or DEFAULT_SYSTEM,
            "--input-format", "stream-json", "--output-format", "stream-json",
            "--verbose", "--include-partial-messages", *LEAN]
-    if req.model == "sonnet":
-        cmd += ["--effort", SONNET_EFFORT]
+    effort = req.reasoning_effort or (SONNET_EFFORT if req.model == "sonnet" else None)
+    if effort and req.model != "haiku":
+        cmd += ["--effort", effort]
 
     if not SLOTS.acquire(timeout=QUEUE_TIMEOUT):
         raise HTTPException(429, "Warteschlange voll, bitte später erneut versuchen")
     base = {"id": f"chatcmpl-{uuid.uuid4().hex}", "created": int(time.time()), "model": req.model}
     if req.stream:
-        return StreamingResponse(sse(cmd, prompt, base), media_type="text/event-stream")
+        include_usage = bool((req.stream_options or {}).get("include_usage"))
+        return StreamingResponse(sse(cmd, prompt, base, include_usage), media_type="text/event-stream")
 
     for kind, value in list(run(cmd, prompt)):
         if kind == "error":
-            raise HTTPException(502, value)
+            raise HTTPException(429 if LIMIT.search(value) else 502, value)
         if kind == "result":
             text, usage = value
     return {**base, "object": "chat.completion", "usage": usage,
@@ -193,7 +207,7 @@ def run(cmd, prompt):
         SLOTS.release()
 
 
-def sse(cmd, prompt, base):
+def sse(cmd, prompt, base, include_usage):
     def chunk(delta, finish=None):
         data = {**base, "object": "chat.completion.chunk",
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
@@ -205,6 +219,9 @@ def sse(cmd, prompt, base):
             yield chunk({"content": value})
         elif kind == "result":
             yield chunk({}, "stop")
+            if include_usage:
+                data = {**base, "object": "chat.completion.chunk", "choices": [], "usage": value[1]}
+                yield f"data: {json.dumps(data)}\n\n"
         else:
             yield f"data: {json.dumps({'error': {'message': value}})}\n\n"
     yield "data: [DONE]\n\n"
