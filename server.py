@@ -20,7 +20,7 @@ import tools as toolcalls
 
 MODELS = ["sonnet", "opus", "haiku"]
 DEFAULT_MODEL = "sonnet"
-SONNET_EFFORT = "low"
+SONNET_EFFORT = os.environ.get("SONNET_EFFORT", "low")
 DEFAULT_SYSTEM = "Antworte hilfreich und knapp."
 # Alles abschalten, was Startzeit und Kontext kostet
 LEAN = ["--tools", "", "--strict-mcp-config", "--setting-sources", "",
@@ -132,10 +132,12 @@ class Chat(BaseModel, extra="allow"):
 
 
 def render(m: Message) -> str:
-    if m.role == "tool":
-        return f"tool (Ergebnis zu {m.tool_call_id}): {m.text()}"
-    calls = f"\n[Funktionsaufrufe: {json.dumps(m.tool_calls, ensure_ascii=False)}]" if m.tool_calls else ""
-    return f"{m.role}: {m.text()}{calls}"
+    """Eine Nachricht als klar abgegrenzter Block. Inhalte können keine Blöcke vortäuschen."""
+    text = m.text().replace("</message", "<\\/message")
+    if m.tool_calls:
+        text += f"\n[Funktionsaufrufe: {json.dumps(m.tool_calls, ensure_ascii=False)}]"
+    ref = f" tool_call_id={json.dumps(m.tool_call_id)}" if m.role == "tool" else ""
+    return f'<message role="{m.role}"{ref}>\n{text}\n</message>'
 
 
 def auth(authorization: str = Header("")):
@@ -164,7 +166,8 @@ def chat(req: Chat):
     if len(turns) == 1 and turns[0].role == "user":
         prompt = turns[0].text()
     else:
-        prompt = "\n\n".join(render(m) for m in turns)
+        history = "\n".join(render(m) for m in turns)
+        prompt = f"Bisheriger Verlauf. Antworte als assistant auf die letzte Nachricht, ohne Tags.\n{history}"
     tools = req.tools if req.tools and req.tool_choice != "none" else None
     if tools:
         if any(t.get("type") != "function" or "name" not in t.get("function", {}) for t in tools):
@@ -183,9 +186,9 @@ def chat(req: Chat):
     base = {"id": f"chatcmpl-{uuid.uuid4().hex}", "created": int(time.time()), "model": req.model}
     if req.stream:
         include_usage = bool((req.stream_options or {}).get("include_usage"))
-        return StreamingResponse(sse(cmd, prompt, base, include_usage, tools), media_type="text/event-stream")
+        return StreamingResponse(sse(cmd, prompt, base, include_usage, tools, req.tool_choice), media_type="text/event-stream")
 
-    for kind, value in list(run(cmd, prompt)):
+    for kind, value in list(answer(cmd, prompt, tools, req.tool_choice)):
         if kind == "error":
             raise HTTPException(429 if LIMIT.search(value) else 502, value)
         if kind == "result":
@@ -242,14 +245,33 @@ def run(cmd, prompt):
         SLOTS.release()
 
 
-def sse(cmd, prompt, base, include_usage, tools):
+def answer(cmd, prompt, tools, choice):
+    """Wie run(), wiederholt aber genau einmal, wenn ein Funktionsaufruf misslungen ist."""
+    if not tools:
+        yield from run(cmd, prompt)
+        return
+    first = list(run(cmd, prompt))
+    kind, value = first[-1]
+    if kind == "result":
+        text, usage = value
+        if toolcalls.invalid(text, toolcalls.parse(text, tools), tools, choice) and SLOTS.acquire(timeout=QUEUE_TIMEOUT):
+            log.warning("Funktionsaufruf ungültig, ein neuer Versuch")
+            retry = (f"{prompt}\n\nDeine letzte Antwort war kein gültiger Aufruf:\n{text}\n"
+                     "Antworte jetzt korrekt, mit allen Pflichtargumenten.")
+            kind, value = list(run(cmd, retry))[-1]
+            if kind == "result":
+                value = (value[0], {k: v + usage.get(k, 0) for k, v in value[1].items()})
+    yield kind, value
+
+
+def sse(cmd, prompt, base, include_usage, tools, choice):
     def chunk(delta, finish=None):
         data = {**base, "object": "chat.completion.chunk",
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
         return f"data: {json.dumps(data)}\n\n"
 
     yield chunk({"role": "assistant"})
-    for kind, value in run(cmd, prompt):
+    for kind, value in answer(cmd, prompt, tools, choice):
         # Mit Tools erst am Ende senden: vorher ist unklar, ob es ein Aufruf wird
         if kind == "delta":
             if not tools:
