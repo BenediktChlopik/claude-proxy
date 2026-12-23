@@ -2,6 +2,8 @@
 
 Version 0.0
 
+**Inoffizielles Projekt, nicht von Anthropic und nicht von Anthropic unterstützt.** Nur für die eigene Nutzung; prüfe selbst die Nutzungsbedingungen.
+
 Lokaler OpenAI-kompatibler Server, der das offizielle `claude -p` aufruft. Nur für die eigene Nutzung.
 
 ## Installation (Arch)
