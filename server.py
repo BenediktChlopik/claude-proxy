@@ -46,6 +46,9 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 # Heuristik: das CLI meldet ein erreichtes Limit als Text
 LIMIT = re.compile(r"usage limit|rate.?limit|hit your (\w+ )?limit", re.I)
 log = logging.getLogger("uvicorn.error")
+# Stand seit Serverstart: letzte Limit-Meldung je Fenster und verbrauchte Tokens je Modell
+LIMITS, TOKENS = {}, {}
+STATS = threading.Lock()
 
 
 class Pool:
@@ -56,11 +59,9 @@ class Pool:
         self.spares = []  # [(cmd, Popen)], ältester zuerst
 
     def spawn(self, cmd):
-        env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "LOCAL_API_KEY")}
-        env.update(LEAN_ENV)
         return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                                env=env, cwd=tempfile.gettempdir())
+                                env=child_env(), cwd=tempfile.gettempdir())
 
     def take(self, cmd):
         with self.lock:
@@ -86,6 +87,25 @@ class Pool:
             spares, self.spares = self.spares, []
         for _, p in spares:
             stop(p)
+
+
+def child_env():
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "LOCAL_API_KEY")}
+    env.update(LEAN_ENV)
+    return env
+
+
+def cli_usage():
+    """Ausgabe von `claude -p /usage` (kein Modellaufruf), None wenn das nicht klappt."""
+    cmd = ["claude", "-p", "/usage", "--output-format", "json", "--tools", "", "--strict-mcp-config",
+           "--setting-sources", "", "--no-session-persistence"]
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           env=child_env(), cwd=tempfile.gettempdir(), timeout=30)
+        result = json.loads(p.stdout)
+        return None if result.get("is_error") else result.get("result")
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
 
 
 def stop(p):
@@ -149,6 +169,14 @@ def auth(authorization: str = Header("")):
 def models():
     return {"object": "list", "data": [
         {"id": m, "object": "model", "created": 0, "owned_by": "anthropic"} for m in MODELS]}
+
+
+@app.get("/v1/usage", dependencies=[Depends(auth)])
+def usage():
+    with STATS:
+        limits = {k: dict(v) for k, v in LIMITS.items()}
+        tokens = {k: dict(v) for k, v in TOKENS.items()}
+    return {"limits": limits, "tokens_since_start": tokens, "cli_usage": cli_usage()}
 
 
 @app.post("/v1/chat/completions", dependencies=[Depends(auth)])
@@ -220,7 +248,11 @@ def run(cmd, prompt):
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get("type") == "stream_event":
+            if event.get("type") == "rate_limit_event":
+                info = event.get("rate_limit_info", {})
+                with STATS:
+                    LIMITS[info.get("rateLimitType") or "unknown"] = {**info, "seen_at": int(time.time())}
+            elif event.get("type") == "stream_event":
                 delta = event["event"].get("delta", {})
                 if delta.get("type") == "text_delta":
                     yield "delta", delta["text"]
@@ -233,6 +265,10 @@ def run(cmd, prompt):
                     "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
                 out = u.get("output_tokens", 0)
                 usage = {"prompt_tokens": inp, "completion_tokens": out, "total_tokens": inp + out}
+                with STATS:
+                    total = TOKENS.setdefault(cmd[cmd.index("--model") + 1], dict.fromkeys(("requests", *usage), 0))
+                    for k, v in {"requests": 1, **usage}.items():
+                        total[k] += v
                 POOL.refill(cmd)
                 yield "result", (event.get("result", ""), usage)
                 return

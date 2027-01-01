@@ -34,6 +34,14 @@ Base-URL `http://127.0.0.1:8000/v1`, API-Key = `LOCAL_API_KEY`, Modelle `sonnet`
 
 Den Server nur an `127.0.0.1` binden.
 
+## Verbrauch
+
+    curl http://127.0.0.1:8000/v1/usage -H "Authorization: Bearer geheim"
+
+- `cli_usage`: Ausgabe von `claude -p /usage` (Text des CLI, kostet keine Tokens).
+- `limits`: letzte Limit-Meldung des CLI je Fenster (`status`, `resetsAt`, teils `utilization` von 0 bis 1). Leer bis zur ersten Meldung.
+- `tokens_since_start`: Anfragen und Tokens je Modell seit Serverstart, nur über diese Proxy.
+
 ## Konfiguration (Umgebungsvariablen)
 
 | Variable | Standard | Bedeutung |
@@ -46,7 +54,7 @@ Den Server nur an `127.0.0.1` binden.
 
 ## Funktionsumfang
 
-Unterstützt: `/v1/models`, `/v1/chat/completions`, Streaming (`include_usage`), `reasoning_effort`, Tool-Calling.
+Unterstützt: `/v1/models`, `/v1/usage`, `/v1/chat/completions`, Streaming (`include_usage`), `reasoning_effort`, Tool-Calling.
 
 Einschränkungen:
 - Tool-Calling ist per Prompt nachgebildet. Bei ungültigem Aufruf gibt es genau einen neuen Versuch; Typen werden nicht geprüft.
